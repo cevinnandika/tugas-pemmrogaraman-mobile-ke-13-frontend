@@ -35,14 +35,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.tugaspertemuan13_122.data.AuthSession
 import com.example.tugaspertemuan13_122.data.Catatan
-import com.example.tugaspertemuan13_122.data.UserProfile
+import com.example.tugaspertemuan13_122.data.UserProfileDto
 import com.example.tugaspertemuan13_122.ui.theme.CatatanAuthTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -71,6 +71,7 @@ private fun LayarAuth(
     state: AppUiState,
     onEvent: (AppEvent) -> Unit
 ) {
+    var showPassword by remember { mutableStateOf(false) }
     var tampilkanUrl by remember { mutableStateOf(false) }
 
     Column(
@@ -84,7 +85,7 @@ private fun LayarAuth(
     ) {
         Text("Catatan Kuliah Secure", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Pertemuan 13 (NIM 122) • JWT Authentication + RLS & RBAC Authorization",
+            "Pertemuan 13 (NIM 122) • AES-256 Storage • JWT Bearer • FLAG_SECURE",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -132,17 +133,33 @@ private fun LayarAuth(
                     value = state.passwordInput,
                     onValueChange = { onEvent(AppEvent.PasswordBerubah(it)) },
                     label = { Text("Password (min. 6 karakter)") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showPassword) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        TextButton(onClick = { showPassword = !showPassword }) {
+                            Text(if (showPassword) "Tutup" else "Lihat")
+                        }
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
                 Button(
                     onClick = { onEvent(AppEvent.SubmitAuth) },
-                    enabled = !state.sedangMemuat,
+                    enabled = state.authFormValid && !state.sedangMemuat,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(if (state.modeRegister) "Daftar Akun Baru" else "Masuk (Dapatkan JWT)")
+                }
+                if (!state.authFormValid && (state.emailInput.isNotEmpty() || state.passwordInput.isNotEmpty())) {
+                    Text(
+                        "Masukkan email valid (@) dan password minimal 6 karakter.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -163,9 +180,9 @@ private fun LayarAuth(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Demo Security (Authentication)", fontWeight = FontWeight.SemiBold)
+                Text("Demo Security (Authentication 401)", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Coba akses endpoint /api/catatan tanpa login untuk membuktikan server menolak dengan HTTP 401 Unauthorized.",
+                    "Uji akses /api/catatan tanpa Bearer Token untuk membuktikan server menolak dengan HTTP 401 Unauthorized.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 OutlinedButton(
@@ -187,13 +204,13 @@ private fun LayarAuth(
         }
 
         TextButton(onClick = { tampilkanUrl = !tampilkanUrl }) {
-            Text(if (tampilkanUrl) "Sembunyikan URL Server" else "Atur URL Backend (${state.apiUrlTersimpan})")
+            Text(if (tampilkanUrl) "Sembunyikan URL Server" else "Server: ${state.apiUrlTersimpan}")
         }
         if (tampilkanUrl) {
             OutlinedTextField(
                 value = state.apiUrlInput,
                 onValueChange = { onEvent(AppEvent.ApiUrlBerubah(it)) },
-                label = { Text("URL Backend Vercel") },
+                label = { Text("URL Backend HTTPS") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
@@ -212,7 +229,7 @@ private fun LayarUtama(
     state: AppUiState,
     onEvent: (AppEvent) -> Unit
 ) {
-    var bukaPengaturan by remember { mutableStateOf(false) }
+    var bukaPanelSecurity by remember { mutableStateOf(true) }
 
     Column(
         modifier = Modifier
@@ -231,19 +248,20 @@ private fun LayarUtama(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Catatan Kuliah Secure", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "JWT Auth • RLS Ownership • NIM 122",
+                    "AES-256 Token • AuthInterceptor • NIM 122",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            TextButton(onClick = { bukaPengaturan = !bukaPengaturan }) {
-                Text(if (bukaPengaturan) "Tutup" else "Security")
+            TextButton(onClick = { bukaPanelSecurity = !bukaPanelSecurity }) {
+                Text(if (bukaPanelSecurity) "Sembunyikan" else "Security")
             }
             TextButton(onClick = { onEvent(AppEvent.Logout) }) {
                 Text("Logout", color = MaterialTheme.colorScheme.error)
             }
         }
 
+        // Dashboard Profil
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
@@ -256,11 +274,16 @@ private fun LayarUtama(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    val namaTampil = state.session.user.nama.ifBlank { state.session.user.email }
+                    val namaTampil = state.user.nama.ifBlank { state.user.email }
                     Text(namaTampil, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "${state.session.user.email} • Role: ${state.session.user.role.uppercase()}",
+                        "${state.user.email} • Role: ${state.user.role.uppercase()}",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        "Token tersimpan di EncryptedSharedPreferences (AES-256)",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
@@ -270,8 +293,8 @@ private fun LayarUtama(
             }
         }
 
-        if (bukaPengaturan) {
-            KartuSecurityDanPengaturan(state = state, onEvent = onEvent)
+        if (bukaPanelSecurity) {
+            KartuSecurityDanPermission(state = state, onEvent = onEvent)
         }
 
         if (state.sedangMemuat) {
@@ -305,18 +328,24 @@ private fun LayarUtama(
 }
 
 @Composable
-private fun KartuSecurityDanPengaturan(
+private fun KartuSecurityDanPermission(
     state: AppUiState,
     onEvent: (AppEvent) -> Unit
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // 1. Runtime Permission Kamera (Slide 10 & 23)
+            CameraPermissionSection()
+
+            HorizontalDivider()
+
+            // 2. Uji Authorization RBAC (/api/admin/overview)
             Text("Uji Authorization (RBAC)", fontWeight = FontWeight.SemiBold)
             Text(
-                "Endpoint /api/admin/overview hanya mengizinkan role ADMIN. Akun MAHASISWA akan ditolak 403 Forbidden.",
+                "Endpoint /api/admin/overview hanya mengizinkan role ADMIN (MAHASISWA ditolak 403 Forbidden).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -337,7 +366,7 @@ private fun KartuSecurityDanPengaturan(
                 )
             }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            HorizontalDivider()
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -348,20 +377,6 @@ private fun KartuSecurityDanPengaturan(
                     checked = state.tampilkanIsi,
                     onCheckedChange = { onEvent(AppEvent.TampilkanIsiBerubah(it)) }
                 )
-            }
-
-            OutlinedTextField(
-                value = state.apiUrlInput,
-                onValueChange = { onEvent(AppEvent.ApiUrlBerubah(it)) },
-                label = { Text("URL Backend Vercel") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-            OutlinedButton(
-                onClick = { onEvent(AppEvent.SimpanApiUrl) },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Simpan URL Backend")
             }
         }
     }
@@ -580,12 +595,10 @@ private fun MainPreview() {
     CatatanAuthTheme {
         AppContent(
             state = AppUiState(
-                session = AuthSession(
-                    accessToken = "demo-jwt",
-                    user = UserProfile(email = "cevin@kampus.ac.id", nama = "Cevin", role = "mahasiswa")
-                ),
+                sudahLogin = true,
+                user = UserProfileDto(email = "cevin@kampus.ac.id", nama = "Cevin", role = "mahasiswa"),
                 daftarCatatan = listOf(
-                    Catatan(1, "Security API", "JWT Authentication + RLS Authorization", 1_764_000_000_000)
+                    Catatan(1, "Security API", "AES-256 + AuthInterceptor + FLAG_SECURE", 1_764_000_000_000)
                 )
             ),
             onEvent = {}

@@ -1,13 +1,14 @@
 package com.example.tugaspertemuan13_122.ui
 
 import com.example.tugaspertemuan13_122.BuildConfig
-import com.example.tugaspertemuan13_122.data.AuthSession
 import com.example.tugaspertemuan13_122.data.Catatan
 import com.example.tugaspertemuan13_122.data.MataKuliah
 import com.example.tugaspertemuan13_122.data.Tugas
+import com.example.tugaspertemuan13_122.data.UserProfileDto
 
 data class AppUiState(
-    val session: AuthSession = AuthSession(),
+    val sudahLogin: Boolean = false,
+    val user: UserProfileDto = UserProfileDto(),
     val modeRegister: Boolean = false,
     val namaAuthInput: String = "",
     val emailInput: String = "",
@@ -40,7 +41,9 @@ data class AppUiState(
     val apiUrlInput: String = BuildConfig.API_BASE_URL,
     val apiUrlTersimpan: String = BuildConfig.API_BASE_URL
 ) {
-    val sudahLogin: Boolean get() = session.isLoggedIn
+    val authFormValid: Boolean
+        get() = emailInput.trim().contains("@") && passwordInput.length >= 6
+
     val sedangMengeditCatatan: Boolean get() = catatanYangDiedit != null
     val totalSks: Int get() = daftarMataKuliah.sumOf { it.sks }
 }

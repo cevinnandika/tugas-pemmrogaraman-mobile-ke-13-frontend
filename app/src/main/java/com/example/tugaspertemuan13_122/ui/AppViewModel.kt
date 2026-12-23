@@ -3,65 +3,35 @@ package com.example.tugaspertemuan13_122.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.tugaspertemuan13_122.data.ApiClient
-import com.example.tugaspertemuan13_122.data.ApiException
-import com.example.tugaspertemuan13_122.data.AuthDataStore
-import com.example.tugaspertemuan13_122.data.SecuredRepository
+import com.example.tugaspertemuan13_122.data.AuthRepository
+import com.example.tugaspertemuan13_122.data.ForbiddenAccessException
+import com.example.tugaspertemuan13_122.data.SessionExpiredException
+import com.example.tugaspertemuan13_122.security.TokenManager
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = SecuredRepository(
-        api = ApiClient(),
-        store = AuthDataStore(application)
-    )
+    private val tokenManager = TokenManager(application)
+    private val repository = AuthRepository(tokenManager)
 
-    private val _uiState = MutableStateFlow(AppUiState())
+    private val _uiState = MutableStateFlow(
+        AppUiState(
+            sudahLogin = repository.isLoggedIn(),
+            user = repository.getCurrentProfile(),
+            tampilkanIsi = repository.getTampilkanIsi(),
+            apiUrlInput = repository.getApiBaseUrl(),
+            apiUrlTersimpan = repository.getApiBaseUrl()
+        )
+    )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
-    private var inisialisasiSelesai = false
-    private var tokenTerakhirDimuat = ""
-
     init {
-        viewModelScope.launch {
-            combine(
-                repository.session,
-                repository.tampilkanIsi,
-                repository.apiBaseUrl
-            ) { session, tampilkan, url ->
-                Triple(session, tampilkan, url)
-            }.collect { (session, tampilkan, url) ->
-                val baruPertama = !inisialisasiSelesai
-                inisialisasiSelesai = true
-
-                _uiState.update { state ->
-                    state.copy(
-                        session = session,
-                        tampilkanIsi = tampilkan,
-                        apiUrlTersimpan = url,
-                        apiUrlInput = if (baruPertama) url else state.apiUrlInput
-                    )
-                }
-
-                if (session.isLoggedIn && session.accessToken != tokenTerakhirDimuat) {
-                    tokenTerakhirDimuat = session.accessToken
-                    muatSemuaData()
-                } else if (!session.isLoggedIn) {
-                    tokenTerakhirDimuat = ""
-                    _uiState.update {
-                        it.copy(
-                            daftarCatatan = emptyList(),
-                            daftarMataKuliah = emptyList(),
-                            daftarTugas = emptyList()
-                        )
-                    }
-                }
-            }
+        if (repository.isLoggedIn()) {
+            muatSemuaData()
         }
     }
 
@@ -116,8 +86,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is AppEvent.ToggleTugas -> toggleTugas(event.id, event.selesai)
             is AppEvent.HapusTugas -> hapusTugas(event.id)
 
-            is AppEvent.TampilkanIsiBerubah -> viewModelScope.launch {
-                repository.simpanTampilkanIsi(event.nilai)
+            is AppEvent.TampilkanIsiBerubah -> {
+                repository.setTampilkanIsi(event.nilai)
+                _uiState.update { it.copy(tampilkanIsi = event.nilai) }
             }
             is AppEvent.ApiUrlBerubah ->
                 _uiState.update { it.copy(apiUrlInput = event.nilai, pesan = null) }
@@ -131,8 +102,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val password = state.passwordInput
         val nama = state.namaAuthInput.trim()
 
-        if (email.isBlank() || !email.contains("@")) {
-            tampilkanPesan("Email tidak valid.", error = true)
+        if (!email.contains("@")) {
+            tampilkanPesan("Email harus valid dan mengandung '@'.", error = true)
             return
         }
         if (password.length < 6) {
@@ -140,41 +111,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val url = state.apiUrlTersimpan
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true, pesan = null) }
-            try {
-                val res = if (state.modeRegister) {
-                    repository.register(url, nama, email, password)
-                } else {
-                    repository.login(url, email, password)
-                }
-
-                _uiState.update {
-                    it.copy(
-                        sedangMemuat = false,
-                        passwordInput = "",
-                        modeRegister = if (res.requiresEmailConfirmation) false else it.modeRegister,
-                        pesan = res.message,
-                        pesanError = false,
-                        hasilUjiSecurity = null
-                    )
-                }
-            } catch (e: Exception) {
-                tampilkanPesan(formatError(e), error = true)
+            val result = if (state.modeRegister) {
+                repository.register(nama = nama, email = email, password = password)
+            } else {
+                repository.login(email = email, password = password)
             }
+
+            result
+                .onSuccess { res ->
+                    val loggedInNow = repository.isLoggedIn()
+                    _uiState.update {
+                        it.copy(
+                            sedangMemuat = false,
+                            sudahLogin = loggedInNow,
+                            user = repository.getCurrentProfile(),
+                            passwordInput = "",
+                            modeRegister = if (res.requiresEmailConfirmation) false else it.modeRegister,
+                            pesan = res.message.ifBlank { "Berhasil masuk." },
+                            pesanError = false,
+                            hasilUjiSecurity = null
+                        )
+                    }
+                    if (loggedInNow) muatSemuaData()
+                }
+                .onFailure { err ->
+                    tampilkanPesan(err.message ?: "Autentikasi gagal.", error = true)
+                }
         }
     }
 
     private fun logout() {
-        val state = _uiState.value
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true) }
-            repository.logout(state.apiUrlTersimpan, state.session.accessToken)
+            repository.logout()
             _uiState.update {
                 it.copy(
                     sedangMemuat = false,
-                    pesan = "Berhasil logout. Token JWT telah dihapus.",
+                    sudahLogin = false,
+                    user = repository.getCurrentProfile(),
+                    daftarCatatan = emptyList(),
+                    daftarMataKuliah = emptyList(),
+                    daftarTugas = emptyList(),
+                    pesan = "Berhasil logout. Token AES-256 telah dihapus dari EncryptedSharedPreferences.",
                     pesanError = false,
                     hasilUjiSecurity = null
                 )
@@ -183,76 +163,76 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun ujiTanpaToken() {
-        val url = _uiState.value.apiUrlTersimpan
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true, hasilUjiSecurity = null) }
-            try {
-                val hasil = repository.ujiAksesTanpaToken(url)
-                _uiState.update { it.copy(sedangMemuat = false, hasilUjiSecurity = hasil) }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(sedangMemuat = false, hasilUjiSecurity = "Error: ${e.message}")
-                }
-            }
+            val hasil = repository.simulateUnauthorized()
+            _uiState.update { it.copy(sedangMemuat = false, hasilUjiSecurity = hasil) }
         }
     }
 
     private fun ujiAksesAdmin() {
-        val state = _uiState.value
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true, hasilUjiSecurity = null) }
-            try {
-                val overview = repository.ambilAdminOverview(state.apiUrlTersimpan, state.session)
-                _uiState.update {
-                    it.copy(
-                        sedangMemuat = false,
-                        hasilUjiSecurity = "HTTP 200 OK (ADMIN AUTHORIZED)\n" +
-                            "Total Catatan: ${overview.totalCatatan} | " +
-                            "Mata Kuliah: ${overview.totalMataKuliah} | " +
-                            "Tugas: ${overview.totalTugas}"
-                    )
+            repository.fetchAdminOverview()
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            sedangMemuat = false,
+                            hasilUjiSecurity = "HTTP 200 OK (ADMIN AUTHORIZED)\n" +
+                                "Total Catatan: ${res.summary.totalCatatan} | " +
+                                "Mata Kuliah: ${res.summary.totalMataKuliah} | " +
+                                "Tugas: ${res.summary.totalTugas}"
+                        )
+                    }
                 }
-            } catch (e: ApiException) {
-                _uiState.update {
-                    it.copy(
-                        sedangMemuat = false,
-                        hasilUjiSecurity = "HTTP ${e.statusCode} [${e.errorCode.ifBlank { "DENIED" }}]\n${e.message}"
-                    )
+                .onFailure { err ->
+                    if (err is SessionExpiredException) {
+                        tanganiSesiHabis(err.message)
+                    } else {
+                        val prefix = if (err is ForbiddenAccessException) "HTTP 403 [FORBIDDEN_ROLE]\n" else ""
+                        _uiState.update {
+                            it.copy(
+                                sedangMemuat = false,
+                                hasilUjiSecurity = "$prefix${err.message}"
+                            )
+                        }
+                    }
                 }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(sedangMemuat = false, hasilUjiSecurity = "Error: ${e.message}")
-                }
-            }
         }
     }
 
     private fun muatSemuaData() {
-        val state = _uiState.value
-        if (!state.sudahLogin) return
-        val url = state.apiUrlTersimpan
-        val session = state.session
-
+        if (!repository.isLoggedIn()) return
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true, pesan = null) }
-            try {
-                val profilDeferred = async { repository.ambilProfil(url, session) }
-                val catatanDeferred = async { repository.ambilCatatan(url, session) }
-                val mkDeferred = async { repository.ambilMataKuliah(url, session) }
-                val tugasDeferred = async { repository.ambilTugas(url, session) }
+            val profileDef = async { repository.fetchProfile() }
+            val catatanDef = async { repository.fetchCatatan() }
+            val mkDef = async { repository.fetchMataKuliah() }
+            val tugasDef = async { repository.fetchTugas() }
 
-                profilDeferred.await()
-                _uiState.update {
-                    it.copy(
-                        sedangMemuat = false,
-                        daftarCatatan = catatanDeferred.await(),
-                        daftarMataKuliah = mkDeferred.await(),
-                        daftarTugas = tugasDeferred.await(),
-                        pesanError = false
-                    )
-                }
-            } catch (e: Exception) {
-                tampilkanPesan("Gagal memuat data: ${formatError(e)}", error = true)
+            val profileRes = profileDef.await()
+            val catatanRes = catatanDef.await()
+            val mkRes = mkDef.await()
+            val tugasRes = tugasDef.await()
+
+            val firstError = listOf(profileRes, catatanRes, mkRes, tugasRes)
+                .firstNotNullOfOrNull { it.exceptionOrNull() }
+
+            if (firstError is SessionExpiredException) {
+                tanganiSesiHabis(firstError.message)
+                return@launch
+            }
+
+            _uiState.update { state ->
+                state.copy(
+                    sedangMemuat = false,
+                    user = profileRes.getOrElse { repository.getCurrentProfile() },
+                    daftarCatatan = catatanRes.getOrElse { state.daftarCatatan },
+                    daftarMataKuliah = mkRes.getOrElse { state.daftarMataKuliah },
+                    daftarTugas = tugasRes.getOrElse { state.daftarTugas },
+                    pesan = firstError?.message,
+                    pesanError = firstError != null
+                )
             }
         }
     }
@@ -265,58 +245,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             tampilkanPesan("Judul catatan tidak boleh kosong.", error = true)
             return
         }
-        val url = state.apiUrlTersimpan
-        val session = state.session
         val edit = state.catatanYangDiedit
 
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true, pesan = null) }
-            try {
-                if (edit == null) {
-                    repository.tambahCatatan(url, session, judul, isi)
-                } else {
-                    repository.ubahCatatan(url, session, edit.copy(judul = judul, isi = isi))
-                }
-                val terbaru = repository.ambilCatatan(url, session)
-                _uiState.update {
-                    it.copy(
-                        sedangMemuat = false,
-                        daftarCatatan = terbaru,
-                        judulInput = "",
-                        isiInput = "",
-                        catatanYangDiedit = null,
-                        pesan = if (edit == null) "Catatan tersimpan (terproteksi milik Anda)" else "Catatan diperbarui",
-                        pesanError = false
-                    )
-                }
-            } catch (e: Exception) {
-                tampilkanPesan(formatError(e), error = true)
+            val saveRes = if (edit == null) {
+                repository.createCatatan(judul, isi)
+            } else {
+                repository.updateCatatan(edit.copy(judul = judul, isi = isi))
             }
+
+            saveRes
+                .onSuccess {
+                    val listRes = repository.fetchCatatan()
+                    _uiState.update { s ->
+                        s.copy(
+                            sedangMemuat = false,
+                            daftarCatatan = listRes.getOrElse { s.daftarCatatan },
+                            judulInput = "",
+                            isiInput = "",
+                            catatanYangDiedit = null,
+                            pesan = if (edit == null) "Catatan tersimpan (terproteksi JWT + RLS)" else "Catatan diperbarui",
+                            pesanError = false
+                        )
+                    }
+                }
+                .onFailure { tanganiErrorOperasi(it) }
         }
     }
 
     private fun hapusCatatan(id: Long) {
-        val state = _uiState.value
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true) }
-            try {
-                repository.hapusCatatan(state.apiUrlTersimpan, state.session, id)
-                val terbaru = repository.ambilCatatan(state.apiUrlTersimpan, state.session)
-                _uiState.update { s ->
-                    val sedangEdit = s.catatanYangDiedit?.id == id
-                    s.copy(
-                        sedangMemuat = false,
-                        daftarCatatan = terbaru,
-                        catatanYangDiedit = if (sedangEdit) null else s.catatanYangDiedit,
-                        judulInput = if (sedangEdit) "" else s.judulInput,
-                        isiInput = if (sedangEdit) "" else s.isiInput,
-                        pesan = "Catatan dihapus",
-                        pesanError = false
-                    )
+            repository.deleteCatatan(id)
+                .onSuccess {
+                    val listRes = repository.fetchCatatan()
+                    _uiState.update { s ->
+                        val sedangEdit = s.catatanYangDiedit?.id == id
+                        s.copy(
+                            sedangMemuat = false,
+                            daftarCatatan = listRes.getOrElse { s.daftarCatatan },
+                            catatanYangDiedit = if (sedangEdit) null else s.catatanYangDiedit,
+                            judulInput = if (sedangEdit) "" else s.judulInput,
+                            isiInput = if (sedangEdit) "" else s.isiInput,
+                            pesan = "Catatan dihapus",
+                            pesanError = false
+                        )
+                    }
                 }
-            } catch (e: Exception) {
-                tampilkanPesan(formatError(e), error = true)
-            }
+                .onFailure { tanganiErrorOperasi(it) }
         }
     }
 
@@ -334,113 +311,139 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true) }
-            try {
-                repository.tambahMataKuliah(state.apiUrlTersimpan, state.session, nama, sks)
-                val terbaru = repository.ambilMataKuliah(state.apiUrlTersimpan, state.session)
-                _uiState.update {
-                    it.copy(
-                        sedangMemuat = false,
-                        daftarMataKuliah = terbaru,
-                        namaMkInput = "",
-                        sksMkInput = "3",
-                        pesan = "Mata kuliah tersimpan",
-                        pesanError = false
-                    )
+            repository.createMataKuliah(nama, sks)
+                .onSuccess {
+                    val listRes = repository.fetchMataKuliah()
+                    _uiState.update { s ->
+                        s.copy(
+                            sedangMemuat = false,
+                            daftarMataKuliah = listRes.getOrElse { s.daftarMataKuliah },
+                            namaMkInput = "",
+                            sksMkInput = "3",
+                            pesan = "Mata kuliah tersimpan",
+                            pesanError = false
+                        )
+                    }
                 }
-            } catch (e: Exception) {
-                tampilkanPesan(formatError(e), error = true)
-            }
+                .onFailure { tanganiErrorOperasi(it) }
         }
     }
 
     private fun hapusMataKuliah(id: Long) {
-        val state = _uiState.value
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true) }
-            try {
-                repository.hapusMataKuliah(state.apiUrlTersimpan, state.session, id)
-                val terbaru = repository.ambilMataKuliah(state.apiUrlTersimpan, state.session)
-                _uiState.update {
-                    it.copy(sedangMemuat = false, daftarMataKuliah = terbaru, pesan = "Mata kuliah dihapus", pesanError = false)
+            repository.deleteMataKuliah(id)
+                .onSuccess {
+                    val listRes = repository.fetchMataKuliah()
+                    _uiState.update { s ->
+                        s.copy(
+                            sedangMemuat = false,
+                            daftarMataKuliah = listRes.getOrElse { s.daftarMataKuliah },
+                            pesan = "Mata kuliah dihapus",
+                            pesanError = false
+                        )
+                    }
                 }
-            } catch (e: Exception) {
-                tampilkanPesan(formatError(e), error = true)
-            }
+                .onFailure { tanganiErrorOperasi(it) }
         }
     }
 
     private fun tambahTugas() {
-        val state = _uiState.value
-        val deskripsi = state.deskripsiTugasInput.trim()
+        val deskripsi = _uiState.value.deskripsiTugasInput.trim()
         if (deskripsi.isBlank()) {
             tampilkanPesan("Deskripsi tugas wajib diisi.", error = true)
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true) }
-            try {
-                repository.tambahTugas(state.apiUrlTersimpan, state.session, deskripsi)
-                val terbaru = repository.ambilTugas(state.apiUrlTersimpan, state.session)
-                _uiState.update {
-                    it.copy(
-                        sedangMemuat = false,
-                        daftarTugas = terbaru,
-                        deskripsiTugasInput = "",
-                        pesan = "Tugas tersimpan",
-                        pesanError = false
-                    )
+            repository.createTugas(deskripsi)
+                .onSuccess {
+                    val listRes = repository.fetchTugas()
+                    _uiState.update { s ->
+                        s.copy(
+                            sedangMemuat = false,
+                            daftarTugas = listRes.getOrElse { s.daftarTugas },
+                            deskripsiTugasInput = "",
+                            pesan = "Tugas tersimpan",
+                            pesanError = false
+                        )
+                    }
                 }
-            } catch (e: Exception) {
-                tampilkanPesan(formatError(e), error = true)
-            }
+                .onFailure { tanganiErrorOperasi(it) }
         }
     }
 
     private fun toggleTugas(id: Long, selesai: Boolean) {
-        val state = _uiState.value
         viewModelScope.launch {
-            try {
-                repository.ubahStatusTugas(state.apiUrlTersimpan, state.session, id, selesai)
-                val terbaru = repository.ambilTugas(state.apiUrlTersimpan, state.session)
-                _uiState.update { it.copy(daftarTugas = terbaru, pesanError = false) }
-            } catch (e: Exception) {
-                tampilkanPesan(formatError(e), error = true)
-            }
+            repository.toggleTugas(id, selesai)
+                .onSuccess {
+                    val listRes = repository.fetchTugas()
+                    _uiState.update { s ->
+                        s.copy(
+                            daftarTugas = listRes.getOrElse { s.daftarTugas },
+                            pesanError = false
+                        )
+                    }
+                }
+                .onFailure { tanganiErrorOperasi(it) }
         }
     }
 
     private fun hapusTugas(id: Long) {
-        val state = _uiState.value
         viewModelScope.launch {
             _uiState.update { it.copy(sedangMemuat = true) }
-            try {
-                repository.hapusTugas(state.apiUrlTersimpan, state.session, id)
-                val terbaru = repository.ambilTugas(state.apiUrlTersimpan, state.session)
-                _uiState.update {
-                    it.copy(sedangMemuat = false, daftarTugas = terbaru, pesan = "Tugas dihapus", pesanError = false)
+            repository.deleteTugas(id)
+                .onSuccess {
+                    val listRes = repository.fetchTugas()
+                    _uiState.update { s ->
+                        s.copy(
+                            sedangMemuat = false,
+                            daftarTugas = listRes.getOrElse { s.daftarTugas },
+                            pesan = "Tugas dihapus",
+                            pesanError = false
+                        )
+                    }
                 }
-            } catch (e: Exception) {
-                tampilkanPesan(formatError(e), error = true)
-            }
+                .onFailure { tanganiErrorOperasi(it) }
         }
     }
 
     private fun simpanApiUrl() {
         val url = _uiState.value.apiUrlInput.trim().trimEnd('/')
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            tampilkanPesan("URL harus diawali http:// atau https://", error = true)
+        if (!url.startsWith("https://") && !url.startsWith("http://10.0.2.2")) {
+            tampilkanPesan(
+                "Demi keamanan (Network Security Config), gunakan https:// (atau http://10.0.2.2 untuk emulator).",
+                error = true
+            )
             return
         }
-        viewModelScope.launch {
-            repository.simpanApiBaseUrl(url)
-            tampilkanPesan("URL backend disimpan: $url")
-            if (_uiState.value.sudahLogin) muatSemuaData()
+        repository.setApiBaseUrl(url)
+        _uiState.update {
+            it.copy(apiUrlTersimpan = url, pesan = "URL backend disimpan: $url", pesanError = false)
+        }
+        if (_uiState.value.sudahLogin) muatSemuaData()
+    }
+
+    private fun tanganiErrorOperasi(err: Throwable) {
+        if (err is SessionExpiredException) {
+            tanganiSesiHabis(err.message)
+        } else {
+            tampilkanPesan(err.message ?: "Terjadi kesalahan.", error = true)
         }
     }
 
-    private fun formatError(e: Exception): String = when (e) {
-        is ApiException -> "HTTP ${e.statusCode}: ${e.message}"
-        else -> e.message ?: "Terjadi kesalahan jaringan."
+    private fun tanganiSesiHabis(pesan: String) {
+        _uiState.update {
+            it.copy(
+                sedangMemuat = false,
+                sudahLogin = false,
+                daftarCatatan = emptyList(),
+                daftarMataKuliah = emptyList(),
+                daftarTugas = emptyList(),
+                pesan = pesan,
+                pesanError = true
+            )
+        }
     }
 
     private fun tampilkanPesan(teks: String, error: Boolean = false) {
