@@ -6,6 +6,7 @@ Aplikasi Android **Catatan Kuliah Secure** — lanjutan dari aplikasi REST API P
 - **Package Name (`applicationId`)**: `com.example.tugaspertemuan13_122` *(menggunakan 3 digit NIM terakhir: `122`)*
 - **Live Secured Backend (Vercel)**: https://tugas-pertemuan-13-api-122.vercel.app
 - **Web Demo & Security Tester**: https://tugas-pertemuan-13-api-122.vercel.app
+- **Backend Repository**: https://github.com/cevinnandika/tugas-pemmrograman-mobile-ke-13-backend
 
 ## Arsitektur Keamanan
 
