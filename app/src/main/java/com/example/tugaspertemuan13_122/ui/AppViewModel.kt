@@ -7,33 +7,49 @@ import com.example.tugaspertemuan13_122.data.AuthRepository
 import com.example.tugaspertemuan13_122.data.ForbiddenAccessException
 import com.example.tugaspertemuan13_122.data.SessionExpiredException
 import com.example.tugaspertemuan13_122.security.TokenManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val tokenManager = TokenManager(application)
     private val repository = AuthRepository(tokenManager)
 
-    private val _uiState = MutableStateFlow(
-        AppUiState(
-            sudahLogin = repository.isLoggedIn(),
-            user = repository.getCurrentProfile(),
-            tampilkanIsi = repository.getTampilkanIsi(),
-            apiUrlInput = repository.getApiBaseUrl(),
-            apiUrlTersimpan = repository.getApiBaseUrl()
-        )
-    )
+    private val _uiState = MutableStateFlow(AppUiState(sedangMemuat = true))
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
     init {
-        if (repository.isLoggedIn()) {
-            muatSemuaData()
+        viewModelScope.launch {
+            val (loggedIn, profile, tampilkan, apiUrl) = withContext(Dispatchers.IO) {
+                Quad(
+                    repository.isLoggedIn(),
+                    repository.getCurrentProfile(),
+                    repository.getTampilkanIsi(),
+                    repository.getApiBaseUrl()
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    sedangMemuat = false,
+                    sudahLogin = loggedIn,
+                    user = profile,
+                    tampilkanIsi = tampilkan,
+                    apiUrlInput = apiUrl,
+                    apiUrlTersimpan = apiUrl
+                )
+            }
+            if (loggedIn) {
+                muatSemuaData()
+            }
         }
     }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     fun onEvent(event: AppEvent) {
         when (event) {

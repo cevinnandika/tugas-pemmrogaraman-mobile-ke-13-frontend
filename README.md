@@ -43,10 +43,13 @@ Aplikasi Android **Catatan Kuliah Secure** yang mengimplementasikan **7 Pilar Ke
 
 ## Bukti Screenshot Pengujian
 
-| 1. Halaman Login | 2. Dashboard Profil & Security |
+| 1. Halaman Login & Uji 401 Unauthorized | 2. Dashboard Profil, Permission & Uji RBAC 403 |
 | :---: | :---: |
 | ![Halaman Login](screenshots/01_login.png) | ![Dashboard Profil](screenshots/02_dashboard_profil.png) |
 
-### 3. Bukti File XML Terenkripsi (`secure_auth_prefs.xml` di Device Explorer)
+### 3. Bukti File XML Terenkripsi (`secure_auth_prefs.xml` di Device Explorer — AES-256)
 ![Bukti EncryptedSharedPreferences AES-256](screenshots/03_encrypted_xml.png)
+
+### 4. Bukti Proteksi `FLAG_SECURE` (Screenshot Internal Android Otomatis Diblokir / Layar Hitam)
+![Bukti FLAG_SECURE](screenshots/04_flag_secure.png)
 
