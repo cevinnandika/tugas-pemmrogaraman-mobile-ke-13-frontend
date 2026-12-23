@@ -40,3 +40,13 @@ Aplikasi Android **Catatan Kuliah Secure** yang mengimplementasikan **7 Pilar Ke
 3. **Uji Encrypted Storage (Device Explorer)**: Buka `/data/data/com.example.tugaspertemuan13_122/shared_prefs/secure_auth_prefs.xml` → key & value tampak teracak/terenkripsi AES-256.
 4. **Uji Runtime Permission**: Klik tombol **Aktifkan Kamera** → tolak → cek pesan ramah (dan tombol **Buka Pengaturan Aplikasi** jika ditolak 2x).
 5. **Uji `FLAG_SECURE`**: Coba ambil screenshot di Emulator/HP → ditolak / hasil layar hitam.
+
+## Bukti Screenshot Pengujian
+
+| 1. Halaman Login | 2. Dashboard Profil & Security |
+| :---: | :---: |
+| ![Halaman Login](screenshots/01_login.png) | ![Dashboard Profil](screenshots/02_dashboard_profil.png) |
+
+### 3. Bukti File XML Terenkripsi (`secure_auth_prefs.xml` di Device Explorer)
+![Bukti EncryptedSharedPreferences AES-256](screenshots/03_encrypted_xml.png)
+
